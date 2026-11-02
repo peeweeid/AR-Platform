@@ -9,10 +9,11 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 import { Button } from "@/components/ui/button";
 import type { BehaviorAction } from "../../types/sceneBehavior";
 import { getAssets, getAssetUrl } from "../../services/assetService";
-
+import type { SceneBehavior } from "@/modules/projects/types/sceneBehavior";
 interface SceneViewportProps {
    projectId: string;
   objects: SceneObject[];
+  sceneBehaviors: SceneBehavior[];
 
     isPlayPreview?: boolean;
 
@@ -77,6 +78,7 @@ previewActionBatch?: {
 export function SceneViewport({
   projectId,
   objects,
+  sceneBehaviors,
   selectedObjectId,
     isPlayPreview = false,
       onObjectTap,
@@ -116,6 +118,32 @@ useEffect(() => {
 
 const animationMixers = useRef<
   Record<string, THREE.AnimationMixer>
+>({});
+
+// AnimationMixer khusus instance Spawn saat Play Preview.
+// Setiap clone memiliki mixer independen dari objek sumber.
+const previewSpawnMixersRef = useRef<
+  Map<THREE.Object3D, THREE.AnimationMixer>
+>(new Map());
+
+// Simpan pengaturan playback untuk setiap instance Spawn.
+// Setiap Spawn memiliki AnimationAction dan rentang waktunya sendiri.
+const previewSpawnPlaybackRef = useRef<
+  Map<
+    THREE.Object3D,
+    {
+      action: THREE.AnimationAction;
+      startTime: number;
+      endTime: number;
+      loopMode: "loop" | "once";
+    }
+  >
+>(new Map());
+
+// AnimationClip asli dari setiap GLB.
+// Digunakan untuk membuat animasi independen pada instance Spawn.
+const animationClipsRef = useRef<
+  Record<string, THREE.AnimationClip[]>
 >({});
 
 const animationPlaybackRef = useRef<
@@ -230,6 +258,185 @@ const previewVariablesRef = useRef<Record<string, number>>({});
 // Objek ini tidak masuk ke Hierarchy permanen.
 const previewSpawnedObjectsRef = useRef<THREE.Object3D[]>([]);
 
+// Registry Spawn berdasarkan ID unik instance.
+// Memudahkan pencarian Spawn untuk Hide / Despawn.
+const previewSpawnInstancesRef = useRef<
+  Map<string, THREE.Object3D>
+>(new Map());
+
+// Menyimpan pasangan objek yang sedang bertabrakan.
+// Pasangan yang masih tercatat tidak akan memicu ulang behavior.
+const collisionPairsRef = useRef<Set<string>>(new Set());
+
+const sceneBehaviorsRef = useRef(sceneBehaviors);
+
+useEffect(() => {
+  sceneBehaviorsRef.current = sceneBehaviors;
+}, [sceneBehaviors]);
+
+// Mengambil identitas runtime dari objek Three.js.
+// Objek asli menggunakan Scene Object ID.
+// Spawn Instance menggunakan ID unik masing-masing instance.
+function getCollisionRuntimeId(
+  object: THREE.Object3D,
+): string | null {
+  const spawnInstanceId =
+    object.userData.spawnInstanceId as
+      | string
+      | undefined;
+
+  if (spawnInstanceId) {
+    return `spawn:${spawnInstanceId}`;
+  }
+
+  const sceneObjectId =
+    object.userData.sceneObjectId as
+      | string
+      | undefined;
+
+  if (sceneObjectId) {
+    return `scene:${sceneObjectId}`;
+  }
+
+  return null;
+}
+
+// Mengambil ID objek sumber untuk mencocokkan Behavior.
+// Spawn Instance menggunakan ID sumbernya.
+function getCollisionSourceObjectId(
+  object: THREE.Object3D,
+): string | null {
+  const spawnSourceObjectId =
+    object.userData.spawnSourceObjectId as
+      | string
+      | undefined;
+
+  if (spawnSourceObjectId) {
+    return spawnSourceObjectId;
+  }
+
+  const sceneObjectId =
+    object.userData.sceneObjectId as
+      | string
+      | undefined;
+
+  return sceneObjectId ?? null;
+}
+
+function isCollisionObjectVisible(object: THREE.Object3D): boolean {
+  let current: THREE.Object3D | null = object;
+
+  while (current) {
+    if (!current.visible) {
+      return false;
+    }
+
+    current = current.parent;
+  }
+
+  return true;
+}
+
+function detectPreviewCollisions(executionVersion: number) {
+  if (!isPlayPreviewRef.current) return;
+
+  const behaviors = sceneBehaviorsRef.current.filter(
+    (behavior) =>
+      behavior.enabled &&
+      behavior.trigger_type === "on_collision" &&
+      behavior.trigger_target_id,
+  );
+
+  const candidates = [
+    ...Object.values(modelRefs.current),
+    ...previewSpawnInstancesRef.current.values(),
+  ];
+
+  const activeCollisionPairs = new Set<string>();
+  const boundsCache = new Map<THREE.Object3D, THREE.Box3>();
+
+  function getBounds(object: THREE.Object3D): THREE.Box3 {
+    const cached = boundsCache.get(object);
+    if (cached) return cached;
+
+    object.updateWorldMatrix(true, true);
+
+    const bounds = new THREE.Box3().setFromObject(object);
+    boundsCache.set(object, bounds);
+
+    return bounds;
+  }
+
+  for (const behavior of behaviors) {
+    const sourceObjects = candidates.filter(
+      (object) =>
+        getCollisionSourceObjectId(object) === behavior.object_id,
+    );
+
+    const targetObjects = candidates.filter(
+      (object) =>
+        getCollisionSourceObjectId(object) === behavior.trigger_target_id,
+    );
+
+    for (const source of sourceObjects) {
+      for (const target of targetObjects) {
+        if (source === target) continue;
+
+        if (
+          !isCollisionObjectVisible(source) ||
+          !isCollisionObjectVisible(target)
+        ) {
+          continue;
+        }
+
+        const sourceRuntimeId = getCollisionRuntimeId(source);
+        const targetRuntimeId = getCollisionRuntimeId(target);
+
+        if (!sourceRuntimeId || !targetRuntimeId) continue;
+
+        const pairKey =
+          `${behavior.id}|${sourceRuntimeId}|${targetRuntimeId}`;
+
+        const sourceBounds = getBounds(source);
+        const targetBounds = getBounds(target);
+
+        if (sourceBounds.isEmpty() || targetBounds.isEmpty()) {
+          continue;
+        }
+
+        if (!sourceBounds.intersectsBox(targetBounds)) {
+          continue;
+        }
+
+ activeCollisionPairs.add(pairKey);
+
+if (!collisionPairsRef.current.has(pairKey)) {
+  // Catat langsung sebelum menjalankan action.
+  // Mencegah action Spawn dipanggil berulang
+  // ketika animation loop masuk ke frame berikutnya.
+  collisionPairsRef.current.add(pairKey);
+
+  void executePreviewActions(
+    behavior.actions,
+    executionVersion,
+  );
+}
+      }
+    }
+  }
+  console.log(
+  "COLLISION PAIRS:",
+  [...activeCollisionPairs],
+);
+
+console.log(
+  "PREVIOUS COLLISION PAIRS:",
+  [...collisionPairsRef.current],
+);
+
+  collisionPairsRef.current = activeCollisionPairs;
+}
+
 const [isAnimationPlaying, setIsAnimationPlaying] =
   useState<Record<string, boolean>>({});
 
@@ -341,6 +548,7 @@ function resolveAnimationCompletion(
   completion.resolve(completed);
 }
 
+
 function setBehaviorObjectVisibility(
   action: BehaviorAction,
   visible: boolean,
@@ -354,6 +562,49 @@ function setBehaviorObjectVisibility(
     return false;
   }
 
+  // Hide Spawn Instance: sembunyikan semua instance
+  // yang berasal dari objek sumber yang dipilih.
+if (
+  (action.type === "hide_object" ||
+    action.type === "show_object") &&
+  action.targetMode === "spawn_instance"
+) {
+    const spawnedInstances =
+      previewSpawnInstancesRef.current;
+
+    let matchedCount = 0;
+
+    for (const [spawnInstanceId, spawnedWrapper] of
+      spawnedInstances.entries()) {
+      if (
+        spawnedWrapper.userData.spawnSourceObjectId !==
+        objectId
+      ) {
+        continue;
+      }
+
+      spawnedWrapper.visible = visible;
+      matchedCount += 1;
+
+      console.log(
+        "PLAY PREVIEW — SPAWN INSTANCE VISIBILITY:",
+        spawnInstanceId,
+        visible ? "SHOW" : "HIDE",
+      );
+    }
+
+    console.log(
+      "PLAY PREVIEW — SPAWN INSTANCE VISIBILITY RESULT:",
+      objectId,
+      visible ? "SHOW" : "HIDE",
+      "MATCHED:",
+      matchedCount,
+    );
+
+    return matchedCount > 0;
+  }
+
+  // Perilaku lama: Show/Hide objek asli di Scene Editor.
   const wrapper = modelRefs.current[objectId];
 
   if (!wrapper) {
@@ -375,6 +626,84 @@ function setBehaviorObjectVisibility(
   );
 
   return true;
+}
+
+// Menghapus Spawn Instance berdasarkan objek sumber.
+// Object asli di Hierarchy tidak ikut terhapus.
+function despawnBehaviorObject(
+  action: BehaviorAction,
+): boolean {
+  const sourceObjectId = action.targetObjectId;
+
+  if (!sourceObjectId) {
+    console.warn(
+      "PLAY PREVIEW — DESPAWN TARGET MISSING",
+    );
+    return false;
+  }
+
+  let despawnedCount = 0;
+
+  for (const [spawnInstanceId, spawnedWrapper] of
+    previewSpawnInstancesRef.current.entries()) {
+
+    if (
+      spawnedWrapper.userData.spawnSourceObjectId !==
+      sourceObjectId
+    ) {
+      continue;
+    }
+
+    // Hentikan dan bersihkan AnimationMixer instance.
+    const spawnMixer =
+      previewSpawnMixersRef.current.get(spawnedWrapper);
+
+    if (spawnMixer) {
+      spawnMixer.stopAllAction();
+      spawnMixer.uncacheRoot(spawnMixer.getRoot());
+
+      previewSpawnMixersRef.current.delete(
+        spawnedWrapper,
+      );
+    }
+
+    // Hapus playback animation instance.
+    previewSpawnPlaybackRef.current.delete(
+      spawnedWrapper,
+    );
+
+    // Hapus instance dari Three.js Scene.
+    spawnedWrapper.removeFromParent();
+
+    // Hapus dari registry Spawn.
+    previewSpawnInstancesRef.current.delete(
+      spawnInstanceId,
+    );
+
+    despawnedCount += 1;
+
+    console.log(
+      "PLAY PREVIEW — SPAWN INSTANCE DESPAWNED:",
+      spawnInstanceId,
+    );
+  }
+
+  // Hapus instance yang sudah di-despawn dari daftar cleanup.
+  previewSpawnedObjectsRef.current =
+    previewSpawnedObjectsRef.current.filter(
+      (spawnedWrapper) =>
+        spawnedWrapper.userData.spawnSourceObjectId !==
+        sourceObjectId,
+    );
+
+  console.log(
+    "PLAY PREVIEW — DESPAWN RESULT:",
+    sourceObjectId,
+    "REMOVED:",
+    despawnedCount,
+  );
+
+  return despawnedCount > 0;
 }
 
 function playBehaviorAnimation(
@@ -869,11 +1198,20 @@ function executeSpawnObject(action: BehaviorAction): boolean {
     return false;
   }
 
-  // Clone hierarchy GLB sekaligus skeleton/bone.
-  const spawnedWrapper = cloneSkeleton(sourceWrapper);
+// Clone objek sumber beserta skeleton/bone.
+const spawnedWrapper = cloneSkeleton(sourceWrapper);
 
-  spawnedWrapper.name = `${sourceWrapper.name}_Spawn`;
+// Identitas unik untuk setiap instance Spawn.
+const spawnInstanceId = crypto.randomUUID();
 
+// Simpan identitas pada instance Spawn.
+spawnedWrapper.userData.spawnInstanceId = spawnInstanceId;
+
+// Simpan ID objek sumber untuk referensi Behavior.
+spawnedWrapper.userData.spawnSourceObjectId = sourceObjectId;
+
+// Pertahankan nama Spawn agar mudah dikenali.
+spawnedWrapper.name = `${sourceWrapper.name}_Spawn`;
   // Jangan gunakan sceneObjectId sumber pada instance baru.
   // Supaya instance tidak dianggap sebagai objek asli CMS.
   delete spawnedWrapper.userData.sceneObjectId;
@@ -884,6 +1222,36 @@ function executeSpawnObject(action: BehaviorAction): boolean {
   sourceWrapper.getWorldPosition(spawnedWrapper.position);
   sourceWrapper.getWorldQuaternion(spawnedWrapper.quaternion);
   sourceWrapper.getWorldScale(spawnedWrapper.scale);
+
+// Offset Spawn berdasarkan konfigurasi Behavior.
+// Menggunakan koordinat dunia (World Space).
+spawnedWrapper.position.x += action.spawnOffsetX ?? 0;
+spawnedWrapper.position.y += action.spawnOffsetY ?? 0;
+spawnedWrapper.position.z += action.spawnOffsetZ ?? 0;
+
+// Spawn Rotation tambahan.
+// Nilai dari Behavior Inspector menggunakan derajat.
+const spawnRotation = new THREE.Euler(
+  THREE.MathUtils.degToRad(action.spawnRotationX ?? 0),
+  THREE.MathUtils.degToRad(action.spawnRotationY ?? 0),
+  THREE.MathUtils.degToRad(action.spawnRotationZ ?? 0),
+  "XYZ",
+);
+
+// Terapkan rotasi tambahan terhadap orientasi objek sumber.
+const rotationOffset = new THREE.Quaternion()
+  .setFromEuler(spawnRotation);
+
+spawnedWrapper.quaternion.multiply(rotationOffset);
+
+// Spawn Scale sebagai pengali skala objek sumber.
+spawnedWrapper.scale.multiply(
+  new THREE.Vector3(
+    action.spawnScaleX ?? 1,
+    action.spawnScaleY ?? 1,
+    action.spawnScaleZ ?? 1,
+  ),
+);
 
   // Spawn langsung di Three.js Scene, bukan Hierarchy CMS.
   // const scene = sourceWrapper.parent;
@@ -902,15 +1270,167 @@ function executeSpawnObject(action: BehaviorAction): boolean {
     return false;
   }
 
-  root.add(spawnedWrapper);
+ // Tambahkan instance Spawn ke Three.js Scene.
+root.add(spawnedWrapper);
 
+// Ambil AnimationClip milik objek sumber.
+const sourceClips =
+  animationClipsRef.current[sourceObjectId] ?? [];
+
+console.log(
+  "PLAY PREVIEW — SPAWN SOURCE CLIPS:",
+  sourceObjectId,
+  sourceClips.length,
+  sourceClips.map((clip) => clip.name),
+);
+
+// Pilih AnimationClip sesuai pengaturan Spawn.
+// Jika belum dipilih, gunakan clip pertama sebagai fallback.
+const spawnClip =
+  sourceClips.find(
+    (clip) => clip.name === action.spawnAnimationName,
+  ) ??
+  (!action.spawnAnimationName ? sourceClips[0] : undefined);
+
+if (spawnClip) {
+  // Child pertama merupakan clone dari gltf.scene.
+  const spawnedModel = spawnedWrapper.children[0];
+
+  if (spawnedModel) {
+    // Satu AnimationMixer untuk satu instance Spawn.
+    const spawnMixer = new THREE.AnimationMixer(
+      spawnedModel,
+    );
+
+    previewSpawnMixersRef.current.set(
+      spawnedWrapper,
+      spawnMixer,
+    );
+
+const spawnAnimationAction =
+  spawnMixer.clipAction(spawnClip);
+
+// Ambil rentang frame dari pengaturan Spawn.
+const startFrame = Math.max(
+  0,
+  Math.floor(action.spawnStartFrame ?? 0),
+);
+
+const endFrame = Math.max(
+  1,
+  Math.floor(
+    action.spawnEndFrame ??
+      Math.ceil(spawnClip.duration * TIMELINE_FPS),
+  ),
+);
+
+// Konversi frame menjadi detik.
+const startTime = startFrame / TIMELINE_FPS;
+
+const endTime = Math.min(
+  endFrame / TIMELINE_FPS,
+  spawnClip.duration,
+);
+
+// Ambil Playback Mode.
+const loopMode = action.spawnLoopMode ?? "loop";
+
+// Pastikan rentang animasi valid.
+if (
+  startTime >= spawnClip.duration ||
+  endTime <= startTime
+) {
+  console.warn(
+    "PLAY PREVIEW — INVALID SPAWN FRAME RANGE:",
+    spawnedWrapper.name,
+    startFrame,
+    endFrame,
+  );
+} else {
+  spawnAnimationAction.reset();
+
+  // Batas frame akan dikontrol manual oleh animate().
+  spawnAnimationAction.setLoop(
+    THREE.LoopOnce,
+    1,
+  );
+
+  spawnAnimationAction.clampWhenFinished = true;
+  spawnAnimationAction.play();
+
+  // Mulai dari Start Frame.
+  spawnAnimationAction.time = startTime;
+
+  // Simpan playback khusus instance Spawn ini.
+  previewSpawnPlaybackRef.current.set(
+    spawnedWrapper,
+    {
+      action: spawnAnimationAction,
+      startTime,
+      endTime,
+      loopMode,
+    },
+  );
+
+  // Terapkan pose awal langsung.
+  spawnMixer.update(0);
+
+  console.log(
+    "PLAY PREVIEW — SPAWN FRAME RANGE:",
+    spawnedWrapper.name,
+    {
+      startFrame,
+      endFrame,
+      startTime,
+      endTime,
+      loopMode,
+    },
+  );
+}
+
+    console.log(
+      "PLAY PREVIEW — SPAWN ANIMATION STARTED:",
+      spawnedWrapper.name,
+      spawnClip.name,
+    );
+
+    console.log(
+      "PLAY PREVIEW — SPAWN MIXER CREATED:",
+      spawnedWrapper.name,
+      sourceClips.length,
+    );
+  }
+} else {
+  console.log(
+    "PLAY PREVIEW — SPAWN ANIMATION NOT FOUND:",
+    spawnedWrapper.name,
+    action.spawnAnimationName ?? "",
+  );
+}
   // Daftarkan instance untuk cleanup saat Stop Preview.
   previewSpawnedObjectsRef.current.push(spawnedWrapper);
 
-  console.log(
-    "PLAY PREVIEW — OBJECT SPAWNED:",
-    spawnedWrapper.name,
-  );
+// Daftarkan Spawn berdasarkan ID unik.
+previewSpawnInstancesRef.current.set(
+  spawnInstanceId,
+  spawnedWrapper,
+);
+
+console.log(
+  "PLAY PREVIEW — SPAWN INSTANCE REGISTERED:",
+  spawnInstanceId,
+);
+
+console.log(
+  "PLAY PREVIEW — OBJECT SPAWNED:",
+  {
+    name: spawnedWrapper.name,
+    spawnInstanceId:
+      spawnedWrapper.userData.spawnInstanceId,
+    sourceObjectId:
+      spawnedWrapper.userData.spawnSourceObjectId,
+  },
+);
 
   return true;
 }
@@ -1132,6 +1652,10 @@ case "hide_object": {
   setBehaviorObjectVisibility(action, false);
   break;
 }
+case "despawn_object": {
+  despawnBehaviorObject(action);
+  break;
+}
 case "play_audio": {
   // Tanpa Wait Until Complete:
   // Audio berjalan tanpa menahan action berikutnya.
@@ -1180,6 +1704,11 @@ case "set_variable": {
   executeSetVariable(action);
   break;
 }
+
+case "spawn_object": {
+  executeSpawnObject(action);
+  break;
+}
       default:
         console.log(
           "PLAY PREVIEW — ACTION NOT IMPLEMENTED YET:",
@@ -1214,6 +1743,7 @@ function stopSelectedAnimation() {
 
 function stopPreviewAnimations() {
 previewExecutionVersionRef.current += 1;
+collisionPairsRef.current.clear();
 // Tutup dan bersihkan Show Modal saat Stop Preview.
 setPreviewModal(null);
 // Reset seluruh variabel sementara saat Stop Preview.
@@ -1223,13 +1753,39 @@ console.log(
   "PLAY PREVIEW — ALL VARIABLES RESET",
 );
 
+// Hentikan dan bersihkan seluruh AnimationMixer Spawn.
+for (const spawnMixer of previewSpawnMixersRef.current.values()) {
+  spawnMixer.stopAllAction();
+  spawnMixer.uncacheRoot(spawnMixer.getRoot());
+}
+
+// Kosongkan daftar AnimationMixer Spawn.
+previewSpawnMixersRef.current.clear();
+
+// Bersihkan seluruh pengaturan playback Spawn.
+previewSpawnPlaybackRef.current.clear();
+
+console.log(
+  "PLAY PREVIEW — ALL SPAWN PLAYBACKS CLEARED",
+);
+
+console.log(
+  "PLAY PREVIEW — ALL SPAWN MIXERS CLEARED",
+);
+
 // Hapus seluruh instance Spawn dari Three.js Scene.
 for (const spawnedObject of previewSpawnedObjectsRef.current) {
   spawnedObject.removeFromParent();
 }
-
 // Kosongkan daftar instance Spawn.
 previewSpawnedObjectsRef.current = [];
+
+// Hapus seluruh referensi ID Spawn.
+previewSpawnInstancesRef.current.clear();
+
+console.log(
+  "PLAY PREVIEW — SPAWN INSTANCE REGISTRY CLEARED",
+);
 
 console.log(
   "PLAY PREVIEW — ALL SPAWNED OBJECTS REMOVED",
@@ -1539,6 +2095,9 @@ setAnimationClips((previous) => ({
   [object.id]: gltf.animations,
 }));
 
+// Simpan AnimationClip ke ref agar dapat diakses
+// langsung oleh runtime Spawn Object.
+animationClipsRef.current[object.id] = gltf.animations;
 
       if (gltf.animations.length > 0) {
         const mixer = new THREE.AnimationMixer(gltf.scene);
@@ -1748,8 +2307,75 @@ let animationFrameId = 0;
 
 function animate() {
   animationFrameId = requestAnimationFrame(animate);
-
   const delta = clock.getDelta();
+
+// Update AnimationMixer setiap instance Spawn.
+for (const [spawnedWrapper, spawnMixer] of
+  previewSpawnMixersRef.current.entries()) {
+
+const playback =
+  previewSpawnPlaybackRef.current.get(spawnedWrapper);
+
+// Jika Spawn tidak memiliki playback khusus,
+// cukup update mixer seperti biasa.
+if (!playback) {
+  spawnMixer.update(delta);
+  continue;
+}
+
+// Update hanya sampai batas End Frame.
+const remainingTime =
+  playback.endTime - playback.action.time;
+
+const safeDelta = Math.max(
+  0,
+  Math.min(delta, remainingTime),
+);
+
+spawnMixer.update(safeDelta);
+
+  if (!playback) continue;
+
+  const {
+    action,
+    startTime,
+    endTime,
+    loopMode,
+  } = playback;
+
+  // Belum mencapai End Frame.
+  if (action.time < endTime) continue;
+
+  if (loopMode === "loop") {
+    // Kembali ke Start Frame.
+    action.reset();
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+    action.play();
+
+    action.time = startTime;
+
+    // Terapkan pose Start Frame.
+    spawnMixer.update(0);
+
+  } else {
+    // Play Once: berhenti tepat di End Frame.
+    action.time = endTime;
+    action.paused = true;
+
+    spawnMixer.update(0);
+
+    // Hapus registry playback agar tidak diproses lagi.
+    previewSpawnPlaybackRef.current.delete(
+      spawnedWrapper,
+    );
+
+    console.log(
+      "PLAY PREVIEW — SPAWN ANIMATION FINISHED:",
+      spawnedWrapper.name,
+    );
+  }
+}
 
   for (const [objectId, mixer] of Object.entries(
     animationMixers.current,
@@ -1792,7 +2418,11 @@ resolveAnimationCompletion(objectId, true);
       }));
     }
   }
-
+if (isPlayPreviewRef.current) {
+  detectPreviewCollisions(
+    previewExecutionVersionRef.current,
+  );
+}
   controls.update();
   renderer.render(scene, camera);
 }
@@ -1844,6 +2474,30 @@ renderer.domElement.removeEventListener(
 
 cancelAnimationFrame(animationFrameId);
 
+// Bersihkan seluruh AnimationMixer Spawn
+// ketika Three.js Scene dibongkar.
+for (const spawnMixer of previewSpawnMixersRef.current.values()) {
+  spawnMixer.stopAllAction();
+  spawnMixer.uncacheRoot(spawnMixer.getRoot());
+}
+
+// Kosongkan registry mixer dan playback Spawn.
+previewSpawnMixersRef.current.clear();
+previewSpawnPlaybackRef.current.clear();
+
+// Lepaskan seluruh instance Spawn dari scene.
+for (const spawnedObject of previewSpawnedObjectsRef.current) {
+  spawnedObject.removeFromParent();
+}
+
+previewSpawnedObjectsRef.current = [];
+
+// Bersihkan registry ID ketika Three.js Scene dibongkar.
+previewSpawnInstancesRef.current.clear();
+
+console.log(
+  "SCENE CLEANUP — ALL SPAWN RESOURCES CLEARED",
+);
 for (const mixer of Object.values(
   animationMixers.current,
 )) {

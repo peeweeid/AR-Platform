@@ -12,7 +12,8 @@ export type BehaviorActionType =
   | "play_audio"
   | "show_modal"
   | "set_variable"
-  | "spawn_object";
+  | "spawn_object"
+  | "despawn_object";
 
 export type BehaviorLoopMode = "loop" | "once";
 
@@ -27,6 +28,46 @@ export interface BehaviorAction {
 
   // Objek yang menjadi target action.
   targetObjectId?: string;
+
+
+  // Menentukan apakah Hide Object menargetkan
+// objek asli atau instance hasil Spawn.
+//
+// "scene_object" = objek asli di Scene Editor.
+// "spawn_instance" = objek hasil Spawn.
+//
+// Jika kosong, gunakan "scene_object"
+// agar behavior lama tetap kompatibel.
+targetMode?: "scene_object" | "spawn_instance";
+
+  // Offset posisi Spawn relatif terhadap posisi objek sumber.
+// Satuan mengikuti unit Three.js.
+spawnOffsetX?: number;
+spawnOffsetY?: number;
+spawnOffsetZ?: number;
+
+// Rotasi tambahan untuk objek Spawn.
+// Satuan derajat (degrees).
+spawnRotationX?: number;
+spawnRotationY?: number;
+spawnRotationZ?: number;
+
+// Pengali skala objek Spawn.
+// Nilai 1 berarti ukuran mengikuti objek sumber.
+spawnScaleX?: number;
+spawnScaleY?: number;
+spawnScaleZ?: number;
+
+// Pengaturan animasi khusus Spawn Object.
+// Tidak memengaruhi animasi objek sumber.
+spawnAnimationName?: string;
+
+// Rentang frame animasi Spawn.
+spawnStartFrame?: number;
+spawnEndFrame?: number;
+
+// Mode pemutaran animasi Spawn.
+spawnLoopMode?: BehaviorLoopMode;
 
   // Pengaturan animasi.
   animationName?: string;

@@ -31,6 +31,7 @@ const ACTION_OPTIONS: {
   { value: "show_modal", label: "Show Modal" },
   { value: "set_variable", label: "Set Variable" },
   { value: "spawn_object", label: "Spawn Object" },
+  { value: "despawn_object", label: "Despawn Object" },
 ];
 const VARIABLE_OPERATION_OPTIONS = [
   { value: "set", label: "Set (=)" },
@@ -89,6 +90,50 @@ const [variableDrafts, setVariableDrafts] = useState<
     }
   >
 >({});
+
+// Draft lokal Spawn Offset X, Y, Z.
+// Tidak langsung menyimpan ke database saat mengetik.
+const [spawnOffsetDrafts, setSpawnOffsetDrafts] = useState<
+  Record<
+    string,
+    {
+      x?: string;
+      y?: string;
+      z?: string;
+    }
+  >
+>({});
+// Draft lokal Spawn Rotation X, Y, Z.
+// Nilai menggunakan derajat (degrees).
+const [spawnRotationDrafts, setSpawnRotationDrafts] = useState<
+  Record<
+    string,
+    {
+      x?: string;
+      y?: string;
+      z?: string;
+    }
+  >
+>({});
+
+// Draft lokal Spawn Scale X, Y, Z.
+// Nilai 1 berarti ukuran mengikuti objek sumber.
+const [spawnScaleDrafts, setSpawnScaleDrafts] = useState<
+  Record<
+    string,
+    {
+      x?: string;
+      y?: string;
+      z?: string;
+    }
+  >
+>({});
+
+// Draft Start Frame dan End Frame untuk animasi Spawn.
+const [spawnAnimationFrameDrafts, setSpawnAnimationFrameDrafts] =
+  useState<
+    Record<string, { start?: string; end?: string }>
+  >({});
 
 // Timer autosave Show Modal.
 
@@ -931,8 +976,6 @@ disabled={busy || action.audioLoopMode === "loop"}
         ))}
       </select>
     </label>
-  </div>
-)}
 
 {/* Variable Name */}
 <label className="block space-y-1">
@@ -965,6 +1008,7 @@ disabled={busy || action.audioLoopMode === "loop"}
     }}
   />
 </label>
+
 
 {/* Variable Value */}
 <label className="block space-y-1">
@@ -1038,13 +1082,65 @@ disabled={busy || action.audioLoopMode === "loop"}
     });
   }}
 >
-  Save Variable
+    Save Variable
 </button>
+
+  </div>
+)}
 
 {/* Target Object untuk Show / Hide */}
 {(action.type === "show_object" ||
+  action.type === "hide_object" ||
+  action.type === "spawn_object" ||
+  action.type === "despawn_object") && (
+  <div className="space-y-3  border-gray-700 pt-3">
+
+{/* Target Mode untuk Show / Hide Object */}
+{(action.type === "show_object" ||
   action.type === "hide_object") && (
-  <div className="space-y-3 border-t border-gray-700 pt-3">
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Target Mode
+    </label>
+
+    <select
+      value={action.targetMode ?? "scene_object"}
+      disabled={busy}
+      onChange={(event) =>
+        void updateAction(
+          behavior,
+          action.id,
+          {
+            targetMode: event.target.value as
+              | "scene_object"
+              | "spawn_instance",
+          },
+        )
+      }
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    >
+      <option value="scene_object">
+        Scene Object (Original)
+      </option>
+
+      <option value="spawn_instance">
+        Spawn Instance
+      </option>
+    </select>
+
+<p className="text-xs text-gray-500">
+  {(action.targetMode ?? "scene_object") ===
+  "scene_object"
+    ? action.type === "show_object"
+      ? "Show the original object in the scene."
+      : "Hide the original object in the scene."
+    : action.type === "show_object"
+      ? "Show spawned objects from the selected source object."
+      : "Hide spawned objects from the selected source object."}
+</p>
+  </div>
+)}
+
     <div className="space-y-1">
       <label className="block text-xs text-gray-400">
         Target Object
@@ -1053,15 +1149,23 @@ disabled={busy || action.audioLoopMode === "loop"}
       <select
         value={action.targetObjectId ?? objectId}
         disabled={busy}
-        onChange={(event) =>
-          void updateAction(
-            behavior,
-            action.id,
-            {
-              targetObjectId: event.target.value,
-            },
-          )
-        }
+       onChange={(event) =>
+  void updateAction(
+    behavior,
+    action.id,
+    {
+      targetObjectId: event.target.value,
+
+      ...(action.type === "spawn_object"
+        ? {
+            spawnAnimationName: "",
+            spawnStartFrame: 0,
+            spawnEndFrame: undefined,
+          }
+        : {}),
+    },
+  )
+}
         className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
       >
         {objects.map((object) => (
@@ -1074,10 +1178,588 @@ disabled={busy || action.audioLoopMode === "loop"}
         ))}
       </select>
     </div>
+
+{action.type === "spawn_object" && (
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Spawn Offset X
+    </label>
+<input
+  type="number"
+  step="0.1"
+value={
+  spawnOffsetDrafts[action.id]?.x ??
+  String(action.spawnOffsetX ?? 0)
+}
+  disabled={busy}
+  onChange={(event) => {
+    const value = event.target.value;
+
+setSpawnOffsetDrafts((previous) => ({
+  ...previous,
+  [action.id]: {
+    ...previous[action.id],
+    x: value,
+  },
+}));
+  }}
+  className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+/>
+
+{/* Spawn Offset Y */}
+<div className="space-y-1">
+  <label className="block text-xs text-gray-400">
+    Spawn Offset Y
+  </label>
+
+  <input
+    type="number"
+    step="0.1"
+    value={
+      spawnOffsetDrafts[action.id]?.y ??
+      String(action.spawnOffsetY ?? 0)
+    }
+    disabled={busy}
+    onChange={(event) => {
+      const value = event.target.value;
+
+      setSpawnOffsetDrafts((previous) => ({
+        ...previous,
+        [action.id]: {
+          ...previous[action.id],
+          y: value,
+        },
+      }));
+    }}
+    className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+  />
+</div>
+
+{/* Spawn Offset Z */}
+<div className="space-y-1">
+  <label className="block text-xs text-gray-400">
+    Spawn Offset Z
+  </label>
+
+  <input
+    type="number"
+    step="0.1"
+    value={
+      spawnOffsetDrafts[action.id]?.z ??
+      String(action.spawnOffsetZ ?? 0)
+    }
+    disabled={busy}
+    onChange={(event) => {
+      const value = event.target.value;
+
+      setSpawnOffsetDrafts((previous) => ({
+        ...previous,
+        [action.id]: {
+          ...previous[action.id],
+          z: value,
+        },
+      }));
+    }}
+    className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+  />
+</div>
+
+<button
+  type="button"
+  disabled={busy}
+onClick={async () => {
+  const offsetDraft = spawnOffsetDrafts[action.id];
+  const rotationDraft = spawnRotationDrafts[action.id];
+  const scaleDraft = spawnScaleDrafts[action.id];
+
+  // Spawn Position Offset
+  const xText =
+    offsetDraft?.x ?? String(action.spawnOffsetX ?? 0);
+
+  const yText =
+    offsetDraft?.y ?? String(action.spawnOffsetY ?? 0);
+
+  const zText =
+    offsetDraft?.z ?? String(action.spawnOffsetZ ?? 0);
+
+  // Spawn Rotation (Degrees)
+  const rotationXText =
+    rotationDraft?.x ?? String(action.spawnRotationX ?? 0);
+
+  const rotationYText =
+    rotationDraft?.y ?? String(action.spawnRotationY ?? 0);
+
+  const rotationZText =
+    rotationDraft?.z ?? String(action.spawnRotationZ ?? 0);
+
+  // Spawn Scale (Multiplier)
+  const scaleXText =
+    scaleDraft?.x ?? String(action.spawnScaleX ?? 1);
+
+  const scaleYText =
+    scaleDraft?.y ?? String(action.spawnScaleY ?? 1);
+
+  const scaleZText =
+    scaleDraft?.z ?? String(action.spawnScaleZ ?? 1);
+
+  // Validasi semua input.
+  const values = [
+    xText,
+    yText,
+    zText,
+    rotationXText,
+    rotationYText,
+    rotationZText,
+    scaleXText,
+    scaleYText,
+    scaleZText,
+  ];
+
+  if (
+    values.some(
+      (text) =>
+        text.trim() === "" ||
+        !Number.isFinite(Number(text))
+    )
+  ) {
+    alert(
+      "Spawn Offset, Rotation, dan Scale harus berupa angka yang valid.",
+    );
+    return;
+  }
+
+  // Simpan seluruh konfigurasi Spawn sekaligus.
+  await updateAction(behavior, action.id, {
+    spawnOffsetX: Number(xText),
+    spawnOffsetY: Number(yText),
+    spawnOffsetZ: Number(zText),
+
+    spawnRotationX: Number(rotationXText),
+    spawnRotationY: Number(rotationYText),
+    spawnRotationZ: Number(rotationZText),
+
+    spawnScaleX: Number(scaleXText),
+    spawnScaleY: Number(scaleYText),
+    spawnScaleZ: Number(scaleZText),
+  });
+}}
+  className="w-full rounded bg-blue-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+>
+  {busy ? "Saving..." : "Save Spawn"}
+</button>
+{/* Spawn Rotation Settings */}
+<div className="space-y-3 border-t border-gray-700 pt-3">
+  <p className="text-xs font-semibold text-gray-300">
+    Spawn Rotation (Degrees)
+  </p>
+
+  {/* Rotation X */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Rotation X
+    </label>
+
+    <input
+      type="number"
+      step="1"
+      value={
+        spawnRotationDrafts[action.id]?.x ??
+        String(action.spawnRotationX ?? 0)
+      }
+      disabled={busy}
+      onChange={(event) => {
+        const value = event.target.value;
+
+        setSpawnRotationDrafts((previous) => ({
+          ...previous,
+          [action.id]: {
+            ...previous[action.id],
+            x: value,
+          },
+        }));
+      }}
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    />
+  </div>
+
+  {/* Rotation Y */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Rotation Y
+    </label>
+
+    <input
+      type="number"
+      step="1"
+      value={
+        spawnRotationDrafts[action.id]?.y ??
+        String(action.spawnRotationY ?? 0)
+      }
+      disabled={busy}
+      onChange={(event) => {
+        const value = event.target.value;
+
+        setSpawnRotationDrafts((previous) => ({
+          ...previous,
+          [action.id]: {
+            ...previous[action.id],
+            y: value,
+          },
+        }));
+      }}
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    />
+  </div>
+
+  {/* Rotation Z */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Rotation Z
+    </label>
+
+    <input
+      type="number"
+      step="1"
+      value={
+        spawnRotationDrafts[action.id]?.z ??
+        String(action.spawnRotationZ ?? 0)
+      }
+      disabled={busy}
+      onChange={(event) => {
+        const value = event.target.value;
+
+        setSpawnRotationDrafts((previous) => ({
+          ...previous,
+          [action.id]: {
+            ...previous[action.id],
+            z: value,
+          },
+        }));
+      }}
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    />
+  </div>
+</div>
+  
+  {/* Spawn Scale Settings */}
+<div className="space-y-3 border-t border-gray-700 pt-3">
+  <p className="text-xs font-semibold text-gray-300">
+    Spawn Scale (Multiplier)
+  </p>
+
+  {/* Scale X */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Scale X
+    </label>
+
+    <input
+      type="number"
+      step="0.1"
+      value={
+        spawnScaleDrafts[action.id]?.x ??
+        String(action.spawnScaleX ?? 1)
+      }
+      disabled={busy}
+      onChange={(event) => {
+        const value = event.target.value;
+
+        setSpawnScaleDrafts((previous) => ({
+          ...previous,
+          [action.id]: {
+            ...previous[action.id],
+            x: value,
+          },
+        }));
+      }}
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    />
+  </div>
+
+  {/* Scale Y */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Scale Y
+    </label>
+
+    <input
+      type="number"
+      step="0.1"
+      value={
+        spawnScaleDrafts[action.id]?.y ??
+        String(action.spawnScaleY ?? 1)
+      }
+      disabled={busy}
+      onChange={(event) => {
+        const value = event.target.value;
+
+        setSpawnScaleDrafts((previous) => ({
+          ...previous,
+          [action.id]: {
+            ...previous[action.id],
+            y: value,
+          },
+        }));
+      }}
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    />
+  </div>
+
+  {/* Scale Z */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Scale Z
+    </label>
+
+    <input
+      type="number"
+      step="0.1"
+      value={
+        spawnScaleDrafts[action.id]?.z ??
+        String(action.spawnScaleZ ?? 1)
+      }
+      disabled={busy}
+      onChange={(event) => {
+        const value = event.target.value;
+
+        setSpawnScaleDrafts((previous) => ({
+          ...previous,
+          [action.id]: {
+            ...previous[action.id],
+            z: value,
+          },
+        }));
+      }}
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    />
+  </div>
+</div>
+  
+{/* Spawn Animation Settings */}
+<div className="space-y-3 border-t border-gray-700 pt-3">
+  <p className="text-xs font-semibold text-gray-300">
+    Spawn Animation Settings
+  </p>
+
+  <p className="text-xs text-gray-500">
+    Configure animation playback for spawned objects.
+  </p>
+
+  {/* Spawn Animation Clip */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Animation Clip
+    </label>
+
+    <select
+      value={action.spawnAnimationName ?? ""}
+      disabled={busy}
+      onChange={(event) =>
+        void updateAction(
+          behavior,
+          action.id,
+          {
+            spawnAnimationName: event.target.value,
+            spawnStartFrame: 0,
+            spawnEndFrame: undefined,
+          },
+        )
+      }
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    >
+      <option value="">
+        Select animation
+      </option>
+
+      {(objectAnimationNames[
+        action.targetObjectId ?? objectId
+      ] ?? []).map((name) => (
+        <option key={name} value={name}>
+          {name}
+        </option>
+      ))}
+    </select>
+
+    {(objectAnimationNames[
+      action.targetObjectId ?? objectId
+    ] ?? []).length === 0 && (
+      <p className="text-xs text-gray-500">
+        No animations available for this object.
+      </p>
+    )}
+  </div>
+
+  {/* Spawn Playback Mode */}
+  <div className="space-y-1">
+    <label className="block text-xs text-gray-400">
+      Playback Mode
+    </label>
+
+    <select
+      value={action.spawnLoopMode ?? "loop"}
+      disabled={busy}
+      onChange={(event) =>
+        void updateAction(
+          behavior,
+          action.id,
+          {
+            spawnLoopMode: event.target.value as "loop" | "once",
+          },
+        )
+      }
+      className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+    >
+      <option value="loop">Loop</option>
+      <option value="once">Play Once</option>
+    </select>
+  </div>
+</div>
+
+{/* Spawn Start Frame */}
+<div className="space-y-1">
+  <label className="block text-xs text-gray-400">
+    Start Frame
+  </label>
+
+  <input
+    type="number"
+    min={0}
+    step={1}
+    value={
+      spawnAnimationFrameDrafts[action.id]?.start ??
+      String(action.spawnStartFrame ?? 0)
+    }
+    disabled={busy}
+    onChange={(event) => {
+      const value = event.target.value;
+
+      setSpawnAnimationFrameDrafts((previous) => ({
+        ...previous,
+        [action.id]: {
+          ...previous[action.id],
+          start: value,
+        },
+      }));
+    }}
+    className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+  />
+</div>
+
+{/* Spawn End Frame */}
+<div className="space-y-1">
+  <label className="block text-xs text-gray-400">
+    End Frame
+  </label>
+
+  <input
+    type="number"
+    min={1}
+    step={1}
+    value={
+      spawnAnimationFrameDrafts[action.id]?.end ??
+      String(
+        action.spawnEndFrame ??
+        getAnimationMaxFrame(
+          action.targetObjectId ?? objectId,
+          action.spawnAnimationName ?? "",
+        ) ??
+        ""
+      )
+    }
+    disabled={busy}
+    onChange={(event) => {
+      const value = event.target.value;
+
+      setSpawnAnimationFrameDrafts((previous) => ({
+        ...previous,
+        [action.id]: {
+          ...previous[action.id],
+          end: value,
+        },
+      }));
+    }}
+    className="w-full rounded border border-gray-600 bg-transparent px-2 py-2 text-xs"
+  />
+
+  {(() => {
+    const maxFrame = getAnimationMaxFrame(
+      action.targetObjectId ?? objectId,
+      action.spawnAnimationName ?? "",
+    );
+
+    return (
+      <p className="text-xs text-gray-500">
+        {maxFrame !== null
+          ? `Maximum frame: ${maxFrame}`
+          : "Select a valid animation clip first."}
+      </p>
+    );
+  })()}
+</div>
+
+{/* Save Spawn Animation Frames */}
+<button
+  type="button"
+  disabled={busy || !action.spawnAnimationName}
+  onClick={async () => {
+    const draft = spawnAnimationFrameDrafts[action.id];
+
+    const maxFrame = getAnimationMaxFrame(
+      action.targetObjectId ?? objectId,
+      action.spawnAnimationName ?? "",
+    );
+
+    const startText =
+      draft?.start ??
+      String(action.spawnStartFrame ?? 0);
+
+    const endText =
+      draft?.end ??
+      String(action.spawnEndFrame ?? maxFrame ?? "");
+
+    const start = Number(startText);
+    const end = Number(endText);
+
+    if (
+      maxFrame === null ||
+      startText.trim() === "" ||
+      endText.trim() === "" ||
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end <= start ||
+      end > maxFrame
+    ) {
+      alert(
+        "Frame tidak valid. Gunakan bilangan bulat dengan 0 <= Start Frame < End Frame <= Maximum Frame.",
+      );
+      return;
+    }
+
+    await updateAction(behavior, action.id, {
+      spawnStartFrame: start,
+      spawnEndFrame: end,
+    });
+
+    setSpawnAnimationFrameDrafts((previous) => {
+      const next = { ...previous };
+      delete next[action.id];
+      return next;
+    });
+  }}
+  className="w-full rounded bg-blue-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+>
+  {busy ? "Saving..." : "Save Spawn Animation"}
+</button>
+
   </div>
 )}
 
-      {action.type === "play_animation" && (
+  </div>
+)}
+
+
+{action.type === "play_animation" && (
         <div className="space-y-3 border-t border-gray-700 pt-3">
 
           {/* Target Object */}

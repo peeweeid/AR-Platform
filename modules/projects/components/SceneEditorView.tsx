@@ -1172,6 +1172,7 @@ console.log(
 
 <SceneViewport
   objects={objects}
+  sceneBehaviors={sceneBehaviors}
   isPlayPreview={isPlayPreview}
   selectedObjectId={selectedObjectId}
   objectModelUrls={objectModelUrls}
