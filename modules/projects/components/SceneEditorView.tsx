@@ -1147,13 +1147,15 @@ console.log(
     <div className="mb-3 flex items-center gap-3">
       <button
         type="button"
-        onClick={() => {
-          if (!isPlayPreview) {
-            void loadPreviewBehaviors();
-          }
+          onClick={async () => {
+            if (!isPlayPreview) {
+              await loadPreviewBehaviors();
+              setIsPlayPreview(true);
+              return;
+            }
 
-          setIsPlayPreview((previous) => !previous);
-        }}
+            setIsPlayPreview(false);
+          }}
         className={`rounded px-4 py-2 text-xs font-medium text-white ${
           isPlayPreview
             ? "bg-orange-600 hover:bg-orange-700"

@@ -115,6 +115,13 @@ useEffect(() => {
   Record<string, THREE.Object3D>
 >({});
 
+// Menandai apakah seluruh model GLB sudah selesai dimuat.
+const [isSceneModelsReady, setIsSceneModelsReady] =
+  useState(false);
+
+// Mencegah On Scene Start dijalankan lebih dari satu kali
+// dalam satu sesi Play Preview.
+const sceneStartTriggeredRef = useRef(false);
 
 const animationMixers = useRef<
   Record<string, THREE.AnimationMixer>
@@ -157,6 +164,23 @@ const animationPlaybackRef = useRef<
     }
   >
 >({});
+
+// Setiap texture menyimpan axis dan kecepatan scrolling.
+// Registry Animated Texture Scrolling selama Play Preview.
+const previewTextureScrollRef = useRef<
+  Map<
+    THREE.Texture,
+    {
+      axis: "x" | "y";
+      speed: number;
+      originalOffsetX: number;
+      originalOffsetY: number;
+      originalWrapS: THREE.Wrapping;
+      originalWrapT: THREE.Wrapping;
+    }
+  >
+>(new Map());
+
 const previewAnimatedObjectIdsRef =
   useRef<Set<string>>(new Set());
 
@@ -168,6 +192,15 @@ const animationCompletionRef = useRef<
     }
   >
 >({});
+
+const spawnAnimationCompletionRef = useRef<
+  Map<
+    THREE.Object3D,
+    {
+      resolve: (completed: boolean) => void;
+    }
+  >
+>(new Map());
 
 const [transformMode, setTransformMode] =
   useState<"translate" | "rotate" | "scale">("translate");
@@ -268,6 +301,8 @@ const previewSpawnInstancesRef = useRef<
 // Pasangan yang masih tercatat tidak akan memicu ulang behavior.
 const collisionPairsRef = useRef<Set<string>>(new Set());
 
+const collisionSourcesRef = useRef<Set<string>>(new Set());
+
 const sceneBehaviorsRef = useRef(sceneBehaviors);
 
 useEffect(() => {
@@ -353,6 +388,7 @@ function detectPreviewCollisions(executionVersion: number) {
   ];
 
   const activeCollisionPairs = new Set<string>();
+  const activeCollisionSources = new Set<string>();
   const boundsCache = new Map<THREE.Object3D, THREE.Box3>();
 
   function getBounds(object: THREE.Object3D): THREE.Box3 {
@@ -410,7 +446,10 @@ function detectPreviewCollisions(executionVersion: number) {
 
  activeCollisionPairs.add(pairKey);
 
-if (!collisionPairsRef.current.has(pairKey)) {
+ const sourceLockKey = `${behavior.id}|${sourceRuntimeId}`;
+activeCollisionSources.add(sourceLockKey);
+
+if (!collisionSourcesRef.current.has(sourceLockKey)) {
   // Catat langsung sebelum menjalankan action.
   // Mencegah action Spawn dipanggil berulang
   // ketika animation loop masuk ke frame berikutnya.
@@ -435,6 +474,8 @@ console.log(
 );
 
   collisionPairsRef.current = activeCollisionPairs;
+
+  collisionSourcesRef.current = activeCollisionSources;
 }
 
 const [isAnimationPlaying, setIsAnimationPlaying] =
@@ -548,6 +589,23 @@ function resolveAnimationCompletion(
   completion.resolve(completed);
 }
 
+function resolveSpawnAnimationCompletion(
+  spawnedWrapper: THREE.Object3D,
+  completed: boolean,
+) {
+  const completion =
+    spawnAnimationCompletionRef.current.get(
+      spawnedWrapper,
+    );
+
+  if (!completion) return;
+
+  spawnAnimationCompletionRef.current.delete(
+    spawnedWrapper,
+  );
+
+  completion.resolve(completed);
+}
 
 function setBehaviorObjectVisibility(
   action: BehaviorAction,
@@ -653,6 +711,12 @@ function despawnBehaviorObject(
     ) {
       continue;
     }
+
+// Batalkan Wait Until Complete jika instance sedang ditunggu.
+resolveSpawnAnimationCompletion(
+  spawnedWrapper,
+  false,
+);
 
     // Hentikan dan bersihkan AnimationMixer instance.
     const spawnMixer =
@@ -1178,14 +1242,16 @@ if (isPreventOverlapOnce) {
 }
 
 // Membuat instance baru dari objek sumber selama Play Preview.
-function executeSpawnObject(action: BehaviorAction): boolean {
+function executeSpawnObject(
+  action: BehaviorAction,
+): THREE.Object3D | null {
   const sourceObjectId = action.targetObjectId;
 
   if (!sourceObjectId) {
     console.warn(
       "PLAY PREVIEW — SPAWN TARGET MISSING",
     );
-    return false;
+  return null;
   }
 
   const sourceWrapper = modelRefs.current[sourceObjectId];
@@ -1195,7 +1261,7 @@ function executeSpawnObject(action: BehaviorAction): boolean {
       "PLAY PREVIEW — SPAWN SOURCE NOT LOADED:",
       sourceObjectId,
     );
-    return false;
+    return null;
   }
 
 // Clone objek sumber beserta skeleton/bone.
@@ -1267,7 +1333,7 @@ spawnedWrapper.scale.multiply(
     console.warn(
       "PLAY PREVIEW — SPAWN SCENE NOT FOUND",
     );
-    return false;
+   return null;
   }
 
  // Tambahkan instance Spawn ke Three.js Scene.
@@ -1432,7 +1498,7 @@ console.log(
   },
 );
 
-  return true;
+  return spawnedWrapper;
 }
 
 // Menjalankan Set Variable selama Play Preview.
@@ -1558,6 +1624,95 @@ async function showBehaviorModal(
   });
 
   console.log("PLAY PREVIEW — MODAL OPENED:", title);
+}
+
+function startTextureScroll(action: BehaviorAction): boolean {
+  const targetObjectId = action.targetObjectId;
+
+  if (!targetObjectId) {
+    console.warn(
+      "TEXTURE SCROLL — TARGET OBJECT MISSING",
+    );
+    return false;
+  }
+
+  const targetWrapper = modelRefs.current[targetObjectId];
+
+  if (!targetWrapper) {
+    console.warn(
+      "TEXTURE SCROLL — TARGET OBJECT NOT FOUND:",
+      targetObjectId,
+    );
+    return false;
+  }
+
+  const axis = action.textureScrollAxis ?? "x";
+  const speed = action.textureScrollSpeed ?? 0.2;
+
+  const textures = new Set<THREE.Texture>();
+
+  targetWrapper.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+
+    if (!mesh.isMesh || !mesh.material) {
+      return;
+    }
+
+    const materials = Array.isArray(mesh.material)
+      ? mesh.material
+      : [mesh.material];
+
+    for (const material of materials) {
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) {
+          textures.add(value);
+        }
+      }
+    }
+  });
+
+  if (textures.size === 0) {
+    console.warn(
+      "TEXTURE SCROLL — NO TEXTURE FOUND:",
+      targetObjectId,
+    );
+    return false;
+  }
+
+for (const texture of textures) {
+  const existing = previewTextureScrollRef.current.get(texture);
+
+  // Simpan kondisi awal hanya saat texture pertama kali didaftarkan.
+  const originalState = existing ?? {
+    originalOffsetX: texture.offset.x,
+    originalOffsetY: texture.offset.y,
+    originalWrapS: texture.wrapS,
+    originalWrapT: texture.wrapT,
+  };
+
+  if (axis === "x") {
+    texture.wrapS = THREE.RepeatWrapping;
+  } else {
+    texture.wrapT = THREE.RepeatWrapping;
+  }
+
+  texture.needsUpdate = true;
+
+  previewTextureScrollRef.current.set(texture, {
+    axis,
+    speed,
+    ...originalState,
+  });
+}
+
+  console.log("TEXTURE SCROLL — STARTED", {
+    targetObjectId,
+    axis,
+    speed,
+    textureCount: textures.size,
+  });
+
+  return true;
 }
 
 async function executePreviewActions(
@@ -1706,9 +1861,81 @@ case "set_variable": {
 }
 
 case "spawn_object": {
-  executeSpawnObject(action);
+  const spawned = executeSpawnObject(action);
+
+  if (!spawned) {
+    console.warn(
+      "PLAY PREVIEW — SPAWN FAILED:",
+      action.targetObjectId,
+    );
+    return;
+  }
+
+  // Tunggu hanya jika diminta dan animasi Spawn menggunakan mode Once.
+  if (
+    action.waitUntilComplete &&
+    action.spawnLoopMode === "once"
+  ) {
+
+const spawnedInstance = spawned;
+
+    if (!spawnedInstance) {
+      console.warn(
+        "PLAY PREVIEW — SPAWN INSTANCE NOT FOUND FOR WAIT",
+      );
+      return;
+    }
+
+    const playback =
+      previewSpawnPlaybackRef.current.get(
+        spawnedInstance,
+      );
+
+    // Jika Spawn tidak memiliki animasi playback,
+    // tidak ada yang perlu ditunggu.
+    if (playback) {
+      const completionPromise = new Promise<boolean>(
+        (resolve) => {
+          spawnAnimationCompletionRef.current.set(
+            spawnedInstance,
+            { resolve },
+          );
+        },
+      );
+
+      console.log(
+        "PLAY PREVIEW — WAITING FOR SPAWN ANIMATION:",
+        spawnedInstance.name,
+      );
+
+      const completed = await completionPromise;
+
+      if (
+        !completed ||
+        previewExecutionVersionRef.current !== executionVersion
+      ) {
+        console.log(
+          "PLAY PREVIEW — SPAWN ANIMATION WAIT CANCELLED:",
+          spawnedInstance.name,
+        );
+        return;
+      }
+
+      console.log(
+        "PLAY PREVIEW — SPAWN ANIMATION WAIT COMPLETED:",
+        spawnedInstance.name,
+      );
+    }
+  }
+
   break;
 }
+
+case "scroll_texture": {
+  startTextureScroll(action);
+  break;
+}
+
       default:
         console.log(
           "PLAY PREVIEW — ACTION NOT IMPLEMENTED YET:",
@@ -1743,7 +1970,9 @@ function stopSelectedAnimation() {
 
 function stopPreviewAnimations() {
 previewExecutionVersionRef.current += 1;
+sceneStartTriggeredRef.current = false;
 collisionPairsRef.current.clear();
+collisionSourcesRef.current.clear();
 // Tutup dan bersihkan Show Modal saat Stop Preview.
 setPreviewModal(null);
 // Reset seluruh variabel sementara saat Stop Preview.
@@ -1751,6 +1980,20 @@ previewVariablesRef.current = {};
 
 console.log(
   "PLAY PREVIEW — ALL VARIABLES RESET",
+);
+
+// Batalkan seluruh Wait Until Complete animasi Spawn.
+for (const spawnedWrapper of [
+  ...spawnAnimationCompletionRef.current.keys(),
+]) {
+  resolveSpawnAnimationCompletion(
+    spawnedWrapper,
+    false,
+  );
+}
+
+console.log(
+  "PLAY PREVIEW — ALL SPAWN ANIMATION WAITS CANCELLED",
 );
 
 // Hentikan dan bersihkan seluruh AnimationMixer Spawn.
@@ -1842,6 +2085,26 @@ console.log(
   "PLAY PREVIEW — ALL PREVIEW AUDIO STOPPED",
 );
 
+// Restore semua texture ke kondisi sebelum Play Preview.
+for (const [texture, scroll] of previewTextureScrollRef.current) {
+  texture.offset.set(
+    scroll.originalOffsetX,
+    scroll.originalOffsetY,
+  );
+
+  texture.wrapS = scroll.originalWrapS;
+  texture.wrapT = scroll.originalWrapT;
+
+  texture.needsUpdate = true;
+}
+
+// Kosongkan registry Texture Scrolling.
+previewTextureScrollRef.current.clear();
+
+console.log(
+  "PLAY PREVIEW — ALL TEXTURE SCROLLING RESTORED",
+);
+
   for (const objectId of previewAnimatedObjectIdsRef.current) {
     resolveAnimationCompletion(objectId, false);
 
@@ -1887,6 +2150,43 @@ useEffect(() => {
     stopPreviewAnimations();
   }
 }, [isPlayPreview]);
+
+// Jalankan Behavior On Scene Start setelah seluruh GLB siap.
+useEffect(() => {
+  if (!isPlayPreview || !isSceneModelsReady) {
+    return;
+  }
+
+  // Cegah trigger berjalan berulang dalam satu sesi Preview.
+  if (sceneStartTriggeredRef.current) {
+    return;
+  }
+
+  const startBehaviors = sceneBehaviorsRef.current.filter(
+    (behavior) =>
+      behavior.enabled &&
+      behavior.trigger_type === "on_scene_start",
+  );
+
+  // Tandai sudah dijalankan sebelum mengeksekusi action.
+  sceneStartTriggeredRef.current = true;
+
+  console.log(
+    "PLAY PREVIEW — ON SCENE START:",
+    startBehaviors.length,
+    "behaviors",
+  );
+
+  const executionVersion =
+    previewExecutionVersionRef.current;
+
+  for (const behavior of startBehaviors) {
+    void executePreviewActions(
+      behavior.actions,
+      executionVersion,
+    );
+  }
+}, [isPlayPreview, isSceneModelsReady]);
 
 useEffect(() => {
   if (!isPlayPreview || !previewActionBatch) {
@@ -2007,8 +2307,34 @@ scene.add(transformControls.getHelper());
 
 const loader = new GLTFLoader();
 
+// Reset status kesiapan saat scene dibuat ulang.
+setIsSceneModelsReady(false);
+sceneStartTriggeredRef.current = false;
+
 // Kosongkan referensi lama sebelum memuat ulang objek.
 modelRefs.current = {};
+
+// Catat semua objek yang memiliki URL GLB.
+const pendingModelIds = new Set(
+  objects
+    .filter((object) => Boolean(objectModelUrls[object.id]))
+    .map((object) => object.id),
+);
+
+// Jika tidak ada GLB yang perlu dimuat, scene langsung siap.
+if (pendingModelIds.size === 0) {
+  setIsSceneModelsReady(true);
+}
+
+// Tandai satu model selesai diproses.
+function markModelLoadComplete(objectId: string) {
+  pendingModelIds.delete(objectId);
+
+  if (pendingModelIds.size === 0) {
+    console.log("SCENE MODELS READY");
+    setIsSceneModelsReady(true);
+  }
+}
 
 // Pasangkan semua wrapper berdasarkan parent_id.
 // Fungsi ini dijalankan setiap kali satu GLB selesai dimuat.
@@ -2139,6 +2465,15 @@ animationClipsRef.current[object.id] = gltf.animations;
       syncObjectHierarchy();
 
       console.log("GLB WRAPPER:", object.name, wrapper);
+
+      // Parent mungkin sudah selesai dimuat,
+// atau justru baru selesai setelah child.
+syncObjectHierarchy();
+
+console.log("GLB WRAPPER:", object.name, wrapper);
+
+// Tandai model ini selesai dimuat.
+markModelLoadComplete(object.id);
     },
     (progress) => {
         if (!isSceneActive) return;
@@ -2149,14 +2484,18 @@ animationClipsRef.current[object.id] = gltf.animations;
         progress.total,
       );
     },
-    (error) => {
-        if (!isSceneActive) return;
-      console.error(
-        "FAILED TO LOAD GLB:",
-        object.name,
-        error,
-      );
-    },
+(error) => {
+  if (!isSceneActive) return;
+
+  console.error(
+    "FAILED TO LOAD GLB:",
+    object.name,
+    error,
+  );
+
+  // Tetap tandai selesai agar loading tidak menggantung.
+  markModelLoadComplete(object.id);
+},
   );
 }
 
@@ -2309,6 +2648,15 @@ function animate() {
   animationFrameId = requestAnimationFrame(animate);
   const delta = clock.getDelta();
 
+// Update Animated Texture Scrolling.
+for (const [texture, scroll] of previewTextureScrollRef.current) {
+  if (scroll.axis === "x") {
+    texture.offset.x += scroll.speed * delta;
+  } else {
+    texture.offset.y += scroll.speed * delta;
+  }
+}
+
 // Update AnimationMixer setiap instance Spawn.
 for (const [spawnedWrapper, spawnMixer] of
   previewSpawnMixersRef.current.entries()) {
@@ -2358,23 +2706,26 @@ spawnMixer.update(safeDelta);
     // Terapkan pose Start Frame.
     spawnMixer.update(0);
 
-  } else {
-    // Play Once: berhenti tepat di End Frame.
-    action.time = endTime;
-    action.paused = true;
+} else {
+  action.time = endTime;
+  action.paused = true;
+  spawnMixer.update(0);
 
-    spawnMixer.update(0);
+  previewSpawnPlaybackRef.current.delete(
+    spawnedWrapper,
+  );
 
-    // Hapus registry playback agar tidak diproses lagi.
-    previewSpawnPlaybackRef.current.delete(
-      spawnedWrapper,
-    );
+  // Beri tahu executor bahwa animasi Spawn selesai.
+  resolveSpawnAnimationCompletion(
+    spawnedWrapper,
+    true,
+  );
 
-    console.log(
-      "PLAY PREVIEW — SPAWN ANIMATION FINISHED:",
-      spawnedWrapper.name,
-    );
-  }
+  console.log(
+    "PLAY PREVIEW — SPAWN ANIMATION FINISHED:",
+    spawnedWrapper.name,
+  );
+}
 }
 
   for (const [objectId, mixer] of Object.entries(

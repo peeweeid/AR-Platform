@@ -3,6 +3,7 @@ export type BehaviorTriggerType =
   | "on_tap"
   | "on_collision"
   | "on_animation_complete"
+  | "on_scene_start"
   | "on_marker_found";
 
 export type BehaviorActionType =
@@ -13,7 +14,8 @@ export type BehaviorActionType =
   | "show_modal"
   | "set_variable"
   | "spawn_object"
-  | "despawn_object";
+  | "despawn_object"
+  | "scroll_texture";
 
 export type BehaviorLoopMode = "loop" | "once";
 
@@ -25,6 +27,10 @@ export type BehaviorVariableOperation =
 export interface BehaviorAction {
   id: string;
   type: BehaviorActionType;
+
+    // Pengaturan Animated Texture Scrolling.
+  textureScrollAxis?: "x" | "y";
+  textureScrollSpeed?: number;
 
   // Objek yang menjadi target action.
   targetObjectId?: string;
